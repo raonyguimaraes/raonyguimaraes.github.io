@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alexa, Ask the House — Raony Guimarães</title>
+<meta name="description" content="Teaching Echo to talk to a household of AI agents: the observation channel, the room problem, ASR mishearings, and why the trust line is the real design.">
+<style>
+  :root { --bg:#ffffff; --fg:#1a1a1a; --muted:#5c6370; --accent:#0a66c2; --card:#f5f6f8; --border:#e3e5e8; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#0f1115; --fg:#e8eaed; --muted:#9aa3ad; --accent:#6cb4ff; --card:#181b21; --border:#2a2f38; } }
+  :root[data-theme="dark"] { --bg:#0f1115; --fg:#e8eaed; --muted:#9aa3ad; --accent:#6cb4ff; --card:#181b21; --border:#2a2f38; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:17px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:56px 16px 80px; }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .back { display:inline-block; color:var(--muted); font-size:0.9rem; margin-bottom:28px; }
+  .back:hover { color:var(--accent); }
+  h1 { font-size:clamp(1.7rem, 4.5vw, 2.2rem); line-height:1.2; margin:0 0 10px; letter-spacing:-0.01em; text-wrap:balance; }
+  .meta { color:var(--muted); font-size:0.9rem; margin:0 0 8px; }
+  .lede { color:var(--muted); font-size:1.05rem; margin:0 0 8px; }
+  article p { margin:0 0 16px; }
+  article h2 { font-size:1.1rem; margin:40px 0 12px; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); }
+  strong { font-weight:600; }
+  code { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:0.86em; background:var(--card); border:1px solid var(--border); border-radius:4px; padding:0.08em 0.32em; }
+  ul, ol { margin:0 0 16px; padding-left:20px; }
+  li { margin-bottom:6px; }
+  li::marker { color:var(--accent); }
+  blockquote { margin:24px 0; padding:14px 18px; background:var(--card); border-left:3px solid var(--accent); border-radius:0 8px 8px 0; font-style:italic; }
+  blockquote p { margin:0; }
+  .note { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px 16px; color:var(--muted); font-size:0.95rem; margin:28px 0 0; }
+  .note a { color:var(--accent); }
+  footer { margin-top:48px; padding-top:16px; border-top:1px solid var(--border); color:var(--muted); font-size:0.9rem; }
+  footer a { color:var(--muted); }
+  footer a:hover { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="./">← raonyguimaraes.github.io</a>
+
+  <article>
+    <h1>Alexa, Ask the House</h1>
+    <p class="meta">Raony Guimarães · December 2026 · 6 min read</p>
+    <p class="lede">My wife says "Alexa, ask Olga what time it is" and the bedroom Echo answers — because the Echo isn't really answering. Somewhere behind it, a spare laptop and an AI agent did the work and handed it back. Here's how that pipeline was built, where it breaks, and why it's more fragile than it looks.</p>
+
+    <p>My house has two Echo Dots, a laptop that doubles as a TV, a small server in the utility room, and a growing population of AI agents. The interesting part is the seam between the first two.</p>
+    <p>Alexa is a closed system. You can ask it the time, the weather, to turn a lamp on — as long as the lamp is one of its devices and the question is one it knows. Ask it something else and it apologizes. What it <em>doesn't</em> let you do is hand the utterance to another brain. What it does let you do, inadvertently, is tell that other brain what it heard.</p>
+
+    <h2>The observation channel</h2>
+    <p>The bridge starts with an unofficial Home Assistant integration that logs each Echo's voice history: the recognized command, a timestamp, the device that heard it. Home Assistant sees "alexa ask olga what time is it" as text, two or three seconds after the fact, while Alexa itself is still apologizing.</p>
+    <p>That gap — Alexa's answer vs. the record — defines the entire architecture. We can't intercept the utterance. We can only observe it and then make the Echo speak <em>again</em>, through a different API that sends a "speak" command to the device.</p>
+    <p>So a voice round trip looks like:</p>
+    <ol>
+      <li>You ask the bedroom Echo something it doesn't know.</li>
+      <li>Alexa apologizes.</li>
+      <li>Home Assistant sees the transcript and matches a phrase pattern ("ask Olga ...").</li>
+      <li>Home Assistant calls a script on the laptop, which runs an OpenClaw agent session with your words.</li>
+      <li>The agent answers; the script posts the reply to a local webhook.</li>
+      <li>Home Assistant sends it to the Echo that heard the question — the Echo speaks again.</li>
+    </ol>
+    <p>Two voices, in sequence: a robot apology, a pause, then an actual answer. It is exactly as glamorous as it sounds.</p>
+
+    <h2>Making it sound natural</h2>
+    <p>The double-answer is the first thing you want to fix, and the fix is the same one the house was already using for automated phrases: <strong>routines</strong>.</p>
+    <p>A routine catches the phrase before Alexa forms its own answer. If the routine presses a virtual device — a switch exposed to Alexa by Home Assistant — the Echo stays silent, Home Assistant reacts to the switch, and only <em>its</em> answer is spoken. That's how "what's playing" stopped saying sorry first: an emulated-hue device called "Show Status", a routine bound to the phrase, and an automation that does the talking.</p>
+    <p>Free text can't be routed that way — routines can't capture arbitrary words — so "ask Olga ..." keeps the apology. The trade-off is real: canned phrases get a clean single answer; open questions get a two-part answer. Both are useful, and they're different products.</p>
+
+    <h2>The hard problems no tutorial mentions</h2>
+    <p><strong>The room problem.</strong> An Echo can't tell you which room asked. Alexa's own routines are famously room-blind — a routine triggered in the bedroom will also fire in the living room. We rebuilt room awareness <em>outside</em> Alexa: an automation remembers which device's voice record triggered the request, stores it ("bedroom" or "living") in a small helper, and the reply router reads it back. That helper fixed a class of bugs where the answer came out of the wrong Echo — because the voice record had been overwritten by a second, empty transcript during the agent's twenty-second turn.</p>
+    <p><strong>ASR is not your friend.</strong> Alexa hears what it hears. "What's playing" once arrived in the record as "let's play", which matched nothing and produced a silent no-op. The automation now accepts a regex of plausible mishearings. You don't design for the sentence you'll say; you design for the sentence Alexa will write down.</p>
+    <p><strong>The cloud is flaky.</strong> The integration talks to Amazon through an unofficial API. When Amazon throttles it — and it does, with a 429 every few hours — the speak entities go unavailable. The reply silently vanishes unless the automation retries. It now waits up to 25 seconds for the entity to come back and retries once. Even so, sometimes the house just doesn't answer.</p>
+    <p><strong>The agent has to be told what it may do.</strong> A voice request is unauthenticated — anyone in earshot can trigger it — so the agent behind it is deliberately limited. Question-style requests are read-only: look things up, check status, say what's playing. Mutating requests get "please confirm by message". The one exception is an allowlist: lights (a Govee bulb over its LAN API) and the bedroom TV's fullscreen state, via small scripts with fixed arguments. If the agent wants to do anything else, it has to ask.</p>
+
+    <h2>What it's actually like</h2>
+    <p>The magic is real but intermittent. Saying "Alexa, ask Olga to turn on the bedroom light" and having the light come on, then hearing "Bedroom light is on" from the correct room, still feels like the future.</p>
+    <p>The failure modes are equally instructive. When nothing happens, the logs tell one of four stories: the record never arrived (throttling), the phrase didn't match (mishearing), the agent refused (the guard doing its job), or the Echo was unavailable (delivery). Four different systems, four different fixes.</p>
+    <p>I like that the architecture is honest about this. Alexa was never meant to be a relay; pretending otherwise produces a house that works most of the time. When it does work, the seam disappears, and it's just your house answering you.</p>
+
+    <p class="note">Part of the "hard way" series. If this is your first one, start with <a href="curtain.html">Opening the curtains the hard way</a>.</p>
+
+    <footer>
+      <p>Written from the field, Abu Dhabi · <a href="./">Back to raonyguimaraes.github.io</a></p>
+    </footer>
+  </article>
+</main>
+</body>
+</html>
