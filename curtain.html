@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Opening the curtains the hard way — Raony Guimarães</title>
+<meta name="description" content="A SwitchBot Curtain 3, raw BLE, and a rod joint that had other plans: how a position estimate, a fragile calibration and one physical snag became a closed-loop controller.">
+<style>
+  :root { --bg:#ffffff; --fg:#1a1a1a; --muted:#5c6370; --accent:#0a66c2; --card:#f5f6f8; --border:#e3e5e8; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#0f1115; --fg:#e8eaed; --muted:#9aa3ad; --accent:#6cb4ff; --card:#181b21; --border:#2a2f38; } }
+  :root[data-theme="dark"] { --bg:#0f1115; --fg:#e8eaed; --muted:#9aa3ad; --accent:#6cb4ff; --card:#181b21; --border:#2a2f38; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:17px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:56px 16px 80px; }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .back { display:inline-block; color:var(--muted); font-size:0.9rem; margin-bottom:28px; }
+  .back:hover { color:var(--accent); }
+  h1 { font-size:clamp(1.7rem, 4.5vw, 2.2rem); line-height:1.2; margin:0 0 10px; letter-spacing:-0.01em; text-wrap:balance; }
+  .meta { color:var(--muted); font-size:0.9rem; margin:0 0 8px; }
+  .lede { color:var(--muted); font-size:1.05rem; margin:0 0 8px; }
+  article p { margin:0 0 16px; }
+  article h2 { font-size:1.1rem; margin:40px 0 12px; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); }
+  strong { font-weight:600; }
+  code { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:0.86em; background:var(--card); border:1px solid var(--border); border-radius:4px; padding:0.08em 0.32em; }
+  blockquote { margin:24px 0; padding:14px 18px; background:var(--card); border-left:3px solid var(--accent); border-radius:0 8px 8px 0; font-style:italic; }
+  blockquote p { margin:0; }
+  ul { margin:0 0 16px; padding-left:20px; }
+  li { margin-bottom:6px; }
+  li::marker { color:var(--accent); }
+  .readout { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; margin:28px 0; }
+  .readout .caption { grid-column:1 / -1; color:var(--muted); font-size:0.85rem; margin:0; }
+  .tile { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px 16px; }
+  .tile .label { color:var(--muted); font-size:0.8rem; text-transform:uppercase; letter-spacing:0.06em; margin:0 0 4px; }
+  .tile .figure { font-size:1.6rem; font-variant-numeric:tabular-nums; margin:0 0 2px; }
+  .tile .figure .arrow { color:var(--muted); }
+  .tile .sub { color:var(--muted); font-size:0.85rem; margin:0; }
+  ol.lessons { counter-reset:lesson; list-style:none; padding:0; margin:16px 0 20px; }
+  ol.lessons li { counter-increment:lesson; position:relative; padding-left:2.2rem; margin-bottom:12px; }
+  ol.lessons li::before { content:counter(lesson, decimal-leading-zero); position:absolute; left:0; top:0.28em; color:var(--accent); font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:0.8rem; }
+  footer { margin-top:48px; padding-top:16px; border-top:1px solid var(--border); color:var(--muted); font-size:0.9rem; }
+  footer a { color:var(--muted); }
+  footer a:hover { color:var(--accent); }
+  @media (max-width:520px) { .readout { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="./">← raonyguimaraes.github.io</a>
+
+  <article>
+    <h1>Opening the curtains the hard way</h1>
+    <p class="meta">Rao Guimarães · December 2026 · 7 min read</p>
+    <p class="lede">A SwitchBot Curtain 3, raw BLE, and a rod joint that had other plans — how a position estimate, a fragile calibration, and one physical snag turned a one-evening project into a week and a half of closed-loop control.</p>
+
+    <p>Every home-automation project looks trivial in the ad. A little robot rolls along the curtain rod, an app gives it a position percentage, and your house feels one step more futuristic. Ours took a week and a half, a protocol dissection, and one repair with a magnet, and it taught me more about closed-loop control than any hobby project deserves.</p>
+    <p>Here's how we finally made "Alexa, open the curtains" work — reliably, first try, both directions.</p>
+
+    <h2>The setup</h2>
+    <p>The bedroom has a two-panel curtain on a telescopic rod. We mounted a <strong>SwitchBot Curtain 3</strong> on one panel. There's no SwitchBot hub in the house, and I didn't want another cloud dependency, so the plan was:</p>
+    <ul>
+      <li>A spare ThinkPad running Ubuntu acts as the BLE gateway — it's the machine that also drives the bedroom TV, so it's always on.</li>
+      <li>The <a href="https://www.home-assistant.io/">Home Assistant</a> container on that machine exposes a virtual switch called <strong>Curtains</strong> through its <code>emulated_hue</code> integration, so Alexa sees it as a plain smart-home device.</li>
+      <li>An Alexa routine maps "open the curtains" / "close the curtains" to turning that switch on and off.</li>
+      <li>A small Python stack (<code>bleak</code>) speaks the Curtain 3's BLE protocol directly: go-to-position commands, status reads, a bit of raw-hex plumbing for diagnostics.</li>
+    </ul>
+    <p>No hub, no vendor app in the loop. Which also meant no safety net.</p>
+
+    <h2>Problem one: the position is a guess</h2>
+    <p>The first surprise: the robot's "95%" is not a measurement of the curtain. The Curtain 3 estimates position from motor time. If the little rubber wheel slips on the rod — and ours slipped a lot — the motor turns, the counter climbs, and the curtain stays exactly where it is. We watched, from phone photos, the app cheerfully report "fully closed" while the fabric sat a hand's width from the wall.</p>
+    <p>That's the original sin of the whole saga. Everything downstream — the retries, the back-offs, the stall learning — exists because the number and the reality disagree.</p>
+
+    <h2>Problem two: calibration is fragile</h2>
+    <p>The app's calibration walk-through (pull the curtain closed by hand, let the robot drive to the other end, confirm) does fix the geometry: it sweeps the stroke and stores 0% and 100% as physical endpoints. Done properly, plain position commands start working, and you can throw numbers at the robot that mean something.</p>
+    <p>Done improperly, it's a trap. An aborted calibration run wiped the stored stroke. In the uncalibrated state, the robot ignored position commands entirely and, for a confusing evening, moved in only one direction no matter what we sent. We probed the BLE command space looking for a fix — the official documentation covers position and speed, and the vendor's Android app turned out to contain a richer command table that we extracted and poked at by hand. That was how we learned a hard lesson: <strong>unknown <code>0x05</code> subcommands are not your friends.</strong> The only thing that actually restored the robot was repeating the full in-app calibration cleanly.</p>
+    <p>By late November we had a working but fragile routine: a background controller that commanded moves, watched the robot's BLE advertisements for progress, and backed off and retried when the position stopped changing. It "worked" in the sense that the curtain usually moved. It did not work in the sense that anyone would want to live with it.</p>
+
+    <h2>Problem three: the physical one</h2>
+    <p>The real culprit wasn't software. At roughly 60–65% of the stroke, the curtain hit a snag where two sections of the telescopic rod join. The wheel would jam there, the firmware would "crash" (the advertisement packets carry a crash counter — we could watch it tick up), and no amount of retrying would push the fabric past the join. When the joint is the problem, every retry is just the robot losing a fight with physics.</p>
+    <blockquote><p>When the joint is the problem, every retry is just the robot losing a fight with physics.</p></blockquote>
+    <p>The fix was a screwdriver and a magnet. The rod joint was repaired so the curtain's rings pass smoothly. Then the curtain was recalibrated — this time with the <strong>position magnets</strong>, the little end-stops that give the Curtain 3 real reference points instead of a time-based estimate. That last part changed everything: when the firmware knows where the physical ends are, the reported position becomes trustworthy, and a plain "go to 8%" actually means <em>go to 8%</em>.</p>
+
+    <h2>What the final system does</h2>
+    <p>The controller we kept is deliberately boring, and that's the point:</p>
+    <p><strong>Closed-loop positioning.</strong> It streams the robot's BLE advertisements — moving flag, position, crash byte — and issues go-to-position commands, tolerating a couple of percent of error. <code>open</code> aims for 8%, not 0%: the last ring shouldn't be rammed into the fabric stack. <code>close</code> accepts anything ≥96% as closed, because the final percent is physical, not something retries can fix.</p>
+    <p><strong>Stall recovery with memory.</strong> If the position freezes while the robot claims to be moving, or the robot stops short, the controller backs off and re-approaches from further away, alternating fast and slow approaches. It remembers where it stalled in a small JSON file, so the next run starts with a run-up from before the trouble spot. After the joint repair, that file was reset — the learned "trouble" was no longer real.</p>
+    <p><strong>Operational guard rails</strong>, learned the hard way:</p>
+    <ul>
+      <li>A reachability check <em>before</em> moving. If the robot doesn't answer, the command refuses instead of flailing.</li>
+      <li>Only one BLE central at a time. The phone app must be closed while the ThinkPad is in charge.</li>
+      <li>Debounce and cooldown: duplicate Alexa service calls can't restart a move; a successful close sets a 90-second cooldown.</li>
+      <li>A kill switch file: <code>touch ~/.curtain-disabled</code> and the controller refuses to do anything.</li>
+    </ul>
+
+    <div class="readout" role="group" aria-label="Final verification">
+      <p class="caption">Final verification · after joint repair and magnet calibration</p>
+      <div class="tile">
+        <p class="label">Open</p>
+        <p class="figure">99% <span class="arrow">→</span> 9%</p>
+        <p class="sub">27 s · first try · no stalls</p>
+      </div>
+      <div class="tile">
+        <p class="label">Close</p>
+        <p class="figure">7% <span class="arrow">→</span> 98%</p>
+        <p class="sub">27 s · first try · no stalls</p>
+      </div>
+    </div>
+
+    <p><strong>And the actual demo:</strong> after the joint fix and magnet calibration, a <code>curtain open</code> took the robot from 99% to 9% in 27 seconds, first try, no stalls. A <code>curtain close</code> went 7% to 98% in 27 seconds, also first try. Eleven days of retry loops, and the fix was a calibration the robot could trust.</p>
+
+    <h2>Lessons, for anyone wiring a curtain</h2>
+    <ol class="lessons">
+      <li><strong>Treat the vendor's position as a guess until you calibrate with reference points.</strong> Magnet end-stops, not estimates.</li>
+      <li><strong>A stall that repeats at the same position is physical, not protocol.</strong> Stop retrying and inspect the hardware.</li>
+      <li><strong>Capture telemetry.</strong> The advertisement packets — moving bit, position, crash counter — turned every failure from "it didn't work" into a specific diagnosis.</li>
+      <li><strong>Keep the control loop boring.</strong> Back-off, retry, cooldown, and a kill switch will save you more evenings than clever logic.</li>
+      <li><strong>Don't brute-force a protocol you don't understand.</strong> Probing unknown commands cost us a calibration and a confusing night of one-direction-only motion. The vendor's own app was the reliable path back.</li>
+    </ol>
+
+    <p>The end state is what I wanted from the start: "Alexa, open the curtains" — and the curtain opens. The adventure was everything in between.</p>
+
+    <footer>
+      <p>Written from the field, Abu Dhabi · <a href="./">Back to raonyguimaraes.github.io</a></p>
+    </footer>
+  </article>
+</main>
+</body>
+</html>
